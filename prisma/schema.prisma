@@ -1,0 +1,179 @@
+// FairRange data model
+//
+// Dev datasource is SQLite for zero-config local runs. Production target is
+// Postgres (Supabase): change provider to "postgresql", set DATABASE_URL, and
+// the *Json string fields can be migrated to native Json columns.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id               String   @id @default(cuid())
+  email            String   @unique
+  stripeCustomerId String?
+  // none | pro | consultant
+  plan             String   @default("none")
+  // active | past_due | canceled
+  status           String   @default("active")
+  brandingName     String?
+  brandingLogoUrl  String?
+  createdAt        DateTime @default(now())
+
+  reportRequests ReportRequest[]
+  loginTokens    LoginToken[]
+}
+
+model LoginToken {
+  id        String    @id @default(cuid())
+  userId    String
+  token     String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  user      User      @relation(fields: [userId], references: [id])
+}
+
+model ReportRequest {
+  id                 String   @id @default(cuid())
+  userId             String?
+  guestEmail         String?
+  titleInput         String
+  descriptionInput   String?
+  socCode            String
+  socTitle           String
+  socConfidence      Float
+  socConfirmedByUser Boolean  @default(false)
+  locationInput      String
+  // msa | state | national
+  areaType           String
+  areaCode           String
+  areaLabel          String
+  fallbackReason     String?
+  // entry | mid | senior | executive
+  level              String
+  // salaried | hourly
+  employmentType     String   @default("salaried")
+  // remote-eligible posting: extra jurisdictions apply
+  remoteEligible     Boolean  @default(false)
+  // JSON: { minOverride?, maxOverride?, notes: string[] } — logged manual adjustments
+  adjustmentsJson    String?
+  clientLabel        String?
+  createdAt          DateTime @default(now())
+
+  user       User?       @relation(fields: [userId], references: [id])
+  report     Report?
+  crossCheck CrossCheck?
+}
+
+// Wage data cache — BLS OEWS is the source of record, this is never authoritative.
+model WageCell {
+  id        String   @id @default(cuid())
+  socCode   String
+  // msa | state | national
+  areaType  String
+  areaCode  String
+  areaLabel String
+  year      Int
+  p10       Float?
+  p25       Float?
+  p50       Float?
+  p75       Float?
+  p90       Float?
+  suppressed Boolean @default(false)
+  // fixture | bls-api
+  source    String   @default("fixture")
+  fetchedAt DateTime @default(now())
+
+  @@unique([socCode, areaType, areaCode, year])
+}
+
+model CrossCheck {
+  id              String  @id @default(cuid())
+  reportRequestId String  @unique
+  source          String  @default("careeronestop")
+  midpoint        Float
+  divergencePct   Float
+  flagged         Boolean @default(false)
+
+  reportRequest ReportRequest @relation(fields: [reportRequestId], references: [id])
+}
+
+// Versioned compliance content. Author-drafted, not lawyer-reviewed, never
+// LLM-generated at runtime. Reports record the version they displayed.
+model ComplianceRule {
+  id                     String   @id @default(cuid())
+  // e.g. "CA", "NYC", "DC"
+  jurisdiction           String
+  jurisdictionName       String
+  version                Int
+  effectiveDate          DateTime
+  requiresRange          Boolean
+  employerSizeThreshold  Int?
+  thresholdNote          String?
+  benefitsDisclosure     Boolean
+  benefitsNote           String?
+  remoteReach            Boolean
+  goodFaithStandard      String?
+  summaryMd              String
+  penaltiesMd            String
+  primarySourceUrl       String
+  // comma-separated names of fields not confirmed at an official source
+  unverifiedFields       String   @default("")
+  reviewedAt             DateTime
+  reviewDueAt            DateTime
+
+  @@unique([jurisdiction, version])
+}
+
+model Report {
+  id               String   @id @default(cuid())
+  reportRequestId  String   @unique
+  // JSON: [{ jurisdiction, version }]
+  ruleVersionsJson String
+  // JSON snapshot of the computed band + methodology inputs (immutability)
+  bandJson         String
+  methodologyVersion String @default("1.0")
+  // fairrange | subscriber
+  watermark        String   @default("fairrange")
+  brandingName     String?
+  immutableHash    String
+  createdAt        DateTime @default(now())
+
+  reportRequest ReportRequest @relation(fields: [reportRequestId], references: [id])
+  purchase      Purchase?
+}
+
+model Purchase {
+  id                  String    @id @default(cuid())
+  reportId            String    @unique
+  stripePaymentId     String?
+  amount              Int
+  guestEmail          String?
+  redownloadExpiresAt DateTime
+  createdAt           DateTime  @default(now())
+
+  report Report @relation(fields: [reportId], references: [id])
+}
+
+// Learned title→SOC cache. Human-confirmed matches only.
+model SocTitleMap {
+  id              String   @id @default(cuid())
+  normalizedTitle String   @unique
+  socCode         String
+  socTitle        String
+  confirmCount    Int      @default(1)
+  lastConfirmedAt DateTime @default(now())
+}
+
+// Emails entered in the free posting checker.
+model CheckerLead {
+  id           String   @id @default(cuid())
+  email        String
+  jurisdiction String
+  createdAt    DateTime @default(now())
+}
